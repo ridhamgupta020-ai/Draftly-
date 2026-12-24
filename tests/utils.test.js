@@ -1,0 +1,12 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {esc,markdown,words,readingTime,cleanTags,route,getRoute,validateImage,safeImage,initials} from '../public/utils.js';
+test('HTML escapes all markup-sensitive characters',()=>assert.equal(esc('<img onerror="x">&\''),'&lt;img onerror=&quot;x&quot;&gt;&amp;&#39;'));
+test('Markdown renders supported formatting',()=>{const out=markdown('# Heading\n\n**bold** and *italic*\n\n- one\n- two\n\n> quote');assert.match(out,/<h2>Heading<\/h2>/);assert.match(out,/<strong>bold<\/strong>/);assert.match(out,/<em>italic<\/em>/);assert.match(out,/<ul><li>one<\/li><li>two<\/li><\/ul>/);assert.match(out,/<blockquote>quote<\/blockquote>/)});
+test('Markdown cannot introduce executable HTML',()=>{const out=markdown('<script>alert(1)</script>\n<img src=x onerror=alert(1)>\n[click](javascript:alert(1))');assert.doesNotMatch(out,/<script|<img|<a /);assert.match(out,/&lt;script&gt;/)});
+test('Tags normalized, unique and capped',()=>assert.deepEqual(cleanTags(' Technology , DESIGN, technology, travel, science, art, extra'),['technology','design','travel','science','art']));
+test('Hash route handles encoded query parameters',()=>{const r=getRoute(route('search',{q:'A & B / C?'}));assert.equal(r.page,'search');assert.equal(r.params.get('q'),'A & B / C?')});
+test('Reading stats handle empty and long bodies',()=>{assert.equal(words(' '),0);assert.equal(readingTime(''),1);assert.equal(readingTime('word '.repeat(221)),2)});
+test('Media validation blocks SVG and oversized files',()=>{assert.throws(()=>validateImage({type:'image/svg+xml',size:10},100));assert.throws(()=>validateImage({type:'image/png',size:101},100));assert.doesNotThrow(()=>validateImage({type:'image/webp',size:99},100))});
+test('Image URL refuses data or executable protocols',()=>{assert.equal(safeImage('javascript:alert(1)'),'');assert.equal(safeImage('data:image/png;base64,x'),'');assert.equal(safeImage('https://example.com/a.png'),'https://example.com/a.png')});
+test('Initials use at most two words',()=>assert.equal(initials('Maya Chen Doe'),'MC'));

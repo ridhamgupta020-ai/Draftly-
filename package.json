@@ -1,0 +1,14 @@
+{
+  "name": "draftly-platform",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Draftly publishing platform, with Supabase Auth, PostgreSQL, RLS and Storage.",
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node server.mjs",
+    "test": "node --test tests/*.test.js",
+    "check": "node --check public/app.js && node --check public/db.js && node --check public/utils.js"
+  },
+  "engines": {"node": ">=20"}
+}

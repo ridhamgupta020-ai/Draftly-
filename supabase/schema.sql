@@ -1,0 +1,221 @@
+-- Draftly | Initial migration for a NEW Supabase project.
+-- Run the complete file once in SQL Editor. No production data is modified.
+begin;
+
+create table public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  username text not null unique check (username ~ '^[a-z0-9_]{3,40}$'),
+  display_name text not null check (char_length(display_name) between 1 and 80),
+  bio text not null default '' check (char_length(bio) <= 500),
+  avatar_path text,
+  created_at timestamptz not null default now()
+);
+create table public.articles (
+  id uuid primary key default gen_random_uuid(),
+  author_id uuid not null references public.profiles(id) on delete cascade,
+  title text not null check (char_length(title) between 1 and 180),
+  subtitle text not null default '' check (char_length(subtitle) <= 300),
+  body text not null default '' check (char_length(body) <= 200000),
+  tags text[] not null default '{}' check (cardinality(tags) <= 5 and char_length(array_to_string(tags, ',')) <= 160),
+  cover_path text,
+  status text not null default 'draft' check (status in ('draft','published')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  published_at timestamptz,
+  check (status <> 'published' or (char_length(btrim(title)) > 0 and char_length(btrim(body)) > 0 and published_at is not null)),
+  check (cover_path is null or split_part(cover_path,'/',1) = author_id::text)
+);
+alter table public.profiles add constraint avatar_owner_path check (avatar_path is null or split_part(avatar_path,'/',1) = id::text);
+create table public.comments (
+  id uuid primary key default gen_random_uuid(),
+  article_id uuid not null references public.articles(id) on delete cascade,
+  author_id uuid not null references public.profiles(id) on delete cascade,
+  body text not null check (char_length(btrim(body)) between 1 and 2000),
+  created_at timestamptz not null default now()
+);
+create table public.likes (
+  article_id uuid not null references public.articles(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (article_id,user_id)
+);
+create table public.bookmarks (
+  article_id uuid not null references public.articles(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (article_id,user_id)
+);
+create table public.follows (
+  follower_id uuid not null references public.profiles(id) on delete cascade,
+  following_id uuid not null references public.profiles(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (follower_id,following_id),
+  check (follower_id <> following_id)
+);
+create table public.notifications (
+  id uuid primary key default gen_random_uuid(),
+  recipient_id uuid not null references public.profiles(id) on delete cascade,
+  actor_id uuid not null references public.profiles(id) on delete cascade,
+  article_id uuid references public.articles(id) on delete cascade,
+  kind text not null check (kind in ('like','comment','follow')),
+  read_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create index articles_published_idx on public.articles(published_at desc) where status='published';
+create index articles_author_idx on public.articles(author_id, updated_at desc);
+create index articles_tags_idx on public.articles using gin(tags);
+create index articles_search_idx on public.articles using gin(to_tsvector('english', title || ' ' || subtitle || ' ' || body));
+create index comments_article_idx on public.comments(article_id,created_at);
+create index likes_user_idx on public.likes(user_id);
+create index bookmarks_user_idx on public.bookmarks(user_id,created_at desc);
+create index follows_following_idx on public.follows(following_id);
+create index notifications_inbox_idx on public.notifications(recipient_id,created_at desc);
+
+-- Every auth user automatically receives a public profile without exposing email.
+create function public.handle_new_user() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  insert into public.profiles(id,username,display_name)
+  values (new.id, 'writer_' || replace(new.id::text,'-',''),
+    left(coalesce(nullif(btrim(new.raw_user_meta_data->>'full_name'),''),
+    nullif(btrim(new.raw_user_meta_data->>'name'),''),'New writer'),80));
+  return new;
+end;
+$$;
+revoke all on function public.handle_new_user() from public, anon, authenticated;
+create trigger draftly_on_auth_user_created after insert on auth.users
+for each row execute function public.handle_new_user();
+
+-- Support a test user already created in an otherwise fresh project.
+insert into public.profiles(id,username,display_name)
+select id,'writer_' || replace(id::text,'-',''),
+left(coalesce(nullif(btrim(raw_user_meta_data->>'full_name'),''),nullif(btrim(raw_user_meta_data->>'name'),''),'New writer'),80)
+from auth.users on conflict (id) do nothing;
+
+create function public.touch_article() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  new.updated_at := now();
+  if new.status = 'published' then
+    if tg_op = 'INSERT' then new.published_at := now();
+    elsif old.status <> 'published' then new.published_at := now();
+    else new.published_at := old.published_at;
+    end if;
+  else new.published_at := null;
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.touch_article() from public, anon, authenticated;
+create trigger draftly_article_timestamps before insert or update on public.articles
+for each row execute function public.touch_article();
+
+-- Default-deny row security; access is based on authenticated identity, not client checks.
+alter table public.profiles enable row level security;
+alter table public.articles enable row level security;
+alter table public.comments enable row level security;
+alter table public.likes enable row level security;
+alter table public.bookmarks enable row level security;
+alter table public.follows enable row level security;
+alter table public.notifications enable row level security;
+
+create policy profiles_read on public.profiles for select to anon, authenticated using (true);
+create policy profiles_edit on public.profiles for update to authenticated using (id=(select auth.uid())) with check (id=(select auth.uid()));
+create policy articles_read on public.articles for select to anon, authenticated using (status='published' or author_id=(select auth.uid()));
+create policy articles_insert on public.articles for insert to authenticated with check (author_id=(select auth.uid()));
+create policy articles_update on public.articles for update to authenticated using (author_id=(select auth.uid())) with check (author_id=(select auth.uid()));
+create policy articles_delete on public.articles for delete to authenticated using (author_id=(select auth.uid()));
+
+create policy comments_read on public.comments for select to anon, authenticated using (
+ exists(select 1 from public.articles a where a.id=article_id and (a.status='published' or a.author_id=(select auth.uid()))));
+create policy comments_insert on public.comments for insert to authenticated with check (
+ author_id=(select auth.uid()) and exists(select 1 from public.articles a where a.id=article_id and a.status='published'));
+create policy comments_delete on public.comments for delete to authenticated using (
+ author_id=(select auth.uid()) or exists(select 1 from public.articles a where a.id=article_id and a.author_id=(select auth.uid())));
+
+create policy likes_read on public.likes for select to anon, authenticated using (
+ exists(select 1 from public.articles a where a.id=article_id and a.status='published') or user_id=(select auth.uid()));
+create policy likes_insert on public.likes for insert to authenticated with check (
+ user_id=(select auth.uid()) and exists(select 1 from public.articles a where a.id=article_id and a.status='published'));
+create policy likes_delete on public.likes for delete to authenticated using (user_id=(select auth.uid()));
+
+create policy bookmarks_read on public.bookmarks for select to authenticated using (user_id=(select auth.uid()));
+create policy bookmarks_insert on public.bookmarks for insert to authenticated with check (
+ user_id=(select auth.uid()) and exists(select 1 from public.articles a where a.id=article_id and a.status='published'));
+create policy bookmarks_delete on public.bookmarks for delete to authenticated using (user_id=(select auth.uid()));
+
+create policy follows_read on public.follows for select to anon, authenticated using (true);
+create policy follows_insert on public.follows for insert to authenticated with check (follower_id=(select auth.uid()));
+create policy follows_delete on public.follows for delete to authenticated using (follower_id=(select auth.uid()));
+
+create policy notifications_read on public.notifications for select to authenticated using (recipient_id=(select auth.uid()));
+create policy notifications_mark_read on public.notifications for update to authenticated using (recipient_id=(select auth.uid())) with check (recipient_id=(select auth.uid()));
+
+-- Notifications are server-generated. Clients cannot forge actor/recipient.
+create function public.notify_activity() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare recipient uuid; actor uuid; story uuid; activity text;
+begin
+  if tg_table_name = 'follows' then
+    recipient := new.following_id; actor := new.follower_id; activity := 'follow'; story := null;
+  else
+    story := new.article_id;
+    select author_id into recipient from public.articles where id=story and status='published';
+    if tg_table_name = 'likes' then actor := new.user_id; activity := 'like';
+    else actor := new.author_id; activity := 'comment'; end if;
+  end if;
+  if recipient is not null and recipient <> actor then
+    insert into public.notifications(recipient_id,actor_id,article_id,kind)
+    values(recipient,actor,story,activity);
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.notify_activity() from public, anon, authenticated;
+create trigger draftly_notify_like after insert on public.likes for each row execute function public.notify_activity();
+create trigger draftly_notify_comment after insert on public.comments for each row execute function public.notify_activity();
+create trigger draftly_notify_follow after insert on public.follows for each row execute function public.notify_activity();
+
+-- Narrow privileges: even with own-row access, clients cannot change IDs or forge notification fields.
+revoke all on public.profiles,public.articles,public.comments,public.likes,public.bookmarks,public.follows,public.notifications from public,anon,authenticated;
+grant select on public.profiles,public.articles,public.comments,public.likes,public.follows to anon,authenticated;
+grant update(username,display_name,bio,avatar_path) on public.profiles to authenticated;
+grant insert(author_id,title,subtitle,body,tags,cover_path,status) on public.articles to authenticated;
+grant update(title,subtitle,body,tags,cover_path,status) on public.articles to authenticated;
+grant delete on public.articles to authenticated;
+grant insert(article_id,author_id,body),delete on public.comments to authenticated;
+grant insert(article_id,user_id),delete on public.likes to authenticated;
+grant select,delete on public.bookmarks to authenticated;
+grant insert(article_id,user_id) on public.bookmarks to authenticated;
+grant insert(follower_id,following_id),delete on public.follows to authenticated;
+grant select on public.notifications to authenticated;
+grant update(read_at) on public.notifications to authenticated;
+
+-- Search returns only published articles, under the calling role's RLS.
+create function public.search_articles(query_text text, max_results integer default 40)
+returns setof public.articles language sql stable security invoker set search_path = '' as $$
+  select a.* from public.articles a
+  where a.status='published' and (
+    to_tsvector('english', a.title || ' ' || a.subtitle || ' ' || a.body) @@ websearch_to_tsquery('english',query_text)
+    or lower(a.title) like '%' || lower(query_text) || '%'
+    or exists(select 1 from unnest(a.tags) tag where lower(tag) like '%' || lower(query_text) || '%'))
+  order by a.published_at desc limit least(greatest(coalesce(max_results,40),1),100);
+$$;
+revoke all on function public.search_articles(text,integer) from public;
+grant execute on function public.search_articles(text,integer) to anon,authenticated;
+
+-- Storage: cover files remain private until attached to a published article.
+insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
+values ('draftly-covers','draftly-covers',false,5242880,array['image/jpeg','image/png','image/webp','image/avif']),
+       ('draftly-avatars','draftly-avatars',true,2097152,array['image/jpeg','image/png','image/webp','image/avif']);
+create policy draftly_cover_read on storage.objects for select to anon,authenticated using (
+ bucket_id='draftly-covers' and (
+ (storage.foldername(name))[1]=(select auth.uid())::text
+ or exists(select 1 from public.articles a where a.cover_path=storage.objects.name and a.status='published')));
+create policy draftly_avatar_read on storage.objects for select to anon,authenticated using (bucket_id='draftly-avatars');
+create policy draftly_media_upload on storage.objects for insert to authenticated with check (
+ bucket_id in ('draftly-covers','draftly-avatars') and (storage.foldername(name))[1]=(select auth.uid())::text);
+create policy draftly_media_delete on storage.objects for delete to authenticated using (
+ bucket_id in ('draftly-covers','draftly-avatars') and (storage.foldername(name))[1]=(select auth.uid())::text);
+commit;
