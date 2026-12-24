@@ -13,7 +13,7 @@ export async function connect(){
   db=createClient(url.href.replace(/\/$/,''),key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,flowType:'pkce'}});
   return db;
 }
-export async function result(p){const {data,error}=await p;if(error)throw Error(error.message);return data}
+export async function result(p){const {data,error}=await p;if(error){const message=error.message||'Supabase request failed.';if(error.code==='42P01'||error.code==='PGRST205'||error.code==='PGRST204')throw Error(`${message} The Draftly schema may not be installed or the PostgREST schema cache may be stale. Run supabase/schema.sql, then refresh the schema cache.`);throw Error(message)}return data}
 const columns='*,profiles:profiles!articles_author_id_fkey(id,display_name,username,bio,avatar_path),likes(count),comments(count)';
 export async function stories({tag='',following=null,author=null,offset=0,limit=12}={}){
   let q=db.from('articles').select(columns).eq('status','published').order('published_at',{ascending:false}).order('id',{ascending:false}).range(offset,offset+limit-1);

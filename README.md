@@ -6,8 +6,8 @@
 
 1. Create a **new** project at https://supabase.com/dashboard.
 2. Open the project and go to **SQL Editor** → New query.
-3. Copy the entire contents of `supabase/schema.sql`, paste into the editor and run it once. It runs in a transaction, creates seven tables, indexes, functions, triggers, privileges, RLS and two Storage buckets. It is intentionally an initial migration, not an upgrade script for an existing Draftly database. If an object already exists, do not delete production data or keep retrying; use a new project or prepare a migration.
-4. Optionally run `supabase/verify_setup.sql` to confirm the structure.
+3. Copy the entire contents of `supabase/schema.sql` into SQL Editor and run it. It is transactional and repeatable: it creates or retains the seven tables and rows, installs indexes, functions, triggers, privileges, RLS and two Storage buckets, and asks PostgREST to reload its schema cache. It never resets or deletes existing database rows. If a pre-existing table has a different/partial column layout, inspect that table before applying; this migration intentionally does not drop or rewrite existing records.
+4. Run `supabase/verify_setup.sql` to inspect the structure; it reports missing tables without failing when the schema has not been installed.
 5. Obtain your project URL and **public publishable key** (or legacy anon key) from your project settings/connect panel. Do **not** put a service-role key, secret key or database password in the frontend.
 6. Edit `public/config.js`:
 
