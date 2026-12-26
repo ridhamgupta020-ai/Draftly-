@@ -79,9 +79,27 @@ create index if not exists notifications_inbox_idx on public.notifications(recip
 -- Every auth user automatically receives a public profile without exposing email.
 create or replace function public.handle_new_user() returns trigger
 language plpgsql security definer set search_path = '' as $$
+declare
+  base text;
+  candidate text;
+  suffix_len integer := 8;
+  id_hex text := replace(new.id::text,'-','');
 begin
+  base := nullif(trim(both '_' from regexp_replace(lower(coalesce(
+    nullif(btrim(new.raw_user_meta_data->>'full_name'),''),
+    nullif(btrim(new.raw_user_meta_data->>'name'),''),'writer')),'[^a-z0-9]+','_','g')),'');
+  base := coalesce(base,'writer');
+  candidate := left(base,40-suffix_len-1) || '_' || substr(id_hex,1,suffix_len);
+  while exists(select 1 from public.profiles where username=candidate) loop
+    if suffix_len >= 32 then
+      candidate := 'writer_' || id_hex;
+      exit;
+    end if;
+    suffix_len := least(suffix_len+4,32);
+    candidate := left(base,40-suffix_len-1) || '_' || substr(id_hex,1,suffix_len);
+  end loop;
   insert into public.profiles(id,username,display_name)
-  values (new.id, 'writer_' || replace(new.id::text,'-',''),
+  values (new.id, candidate,
     left(coalesce(nullif(btrim(new.raw_user_meta_data->>'full_name'),''),
     nullif(btrim(new.raw_user_meta_data->>'name'),''),'New writer'),80));
   return new;
@@ -94,9 +112,56 @@ for each row execute function public.handle_new_user();
 
 -- Support a test user already created in an otherwise fresh project.
 insert into public.profiles(id,username,display_name)
-select id,'writer_' || replace(id::text,'-',''),
+select id,'writer_' || substr(replace(id::text,'-',''),1,32),
 left(coalesce(nullif(btrim(raw_user_meta_data->>'full_name'),''),nullif(btrim(raw_user_meta_data->>'name'),''),'New writer'),80)
 from auth.users on conflict (id) do nothing;
+
+-- Give existing automatically generated handles a readable base while keeping
+-- user-selected handles intact. Existing profile URLs in this app use stable IDs.
+do $$
+declare
+  p record;
+  base text;
+  candidate text;
+  suffix_len integer;
+  id_hex text;
+begin
+  for p in select id,display_name from public.profiles
+    where username ~ '^writer_[0-9a-f]{32}$'
+  loop
+    id_hex := replace(p.id::text,'-','');
+    base := nullif(trim(both '_' from regexp_replace(lower(p.display_name),'[^a-z0-9]+','_','g')),'');
+    base := coalesce(base,'writer');
+    suffix_len := 8;
+    candidate := left(base,40-suffix_len-1) || '_' || substr(id_hex,1,suffix_len);
+    while exists(select 1 from public.profiles where username=candidate and id<>p.id) loop
+      if suffix_len >= 32 then
+        candidate := 'writer_' || id_hex;
+        exit;
+      end if;
+      suffix_len := least(suffix_len+4,32);
+      candidate := left(base,40-suffix_len-1) || '_' || substr(id_hex,1,suffix_len);
+    end loop;
+    update public.profiles set username=candidate where id=p.id;
+  end loop;
+end;
+$$;
+
+create or replace function public.reject_reserved_username() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  if new.username in ('admin','api','auth','blog','dashboard','discover','login','logout','notifications','profile','settings','signin','signup','support','system','write') then
+    if tg_op='INSERT' or new.username is distinct from old.username then
+      raise exception using errcode='23514', message='This username is reserved.';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.reject_reserved_username() from public,anon,authenticated;
+drop trigger if exists draftly_reserved_username on public.profiles;
+create trigger draftly_reserved_username before insert or update of username on public.profiles
+for each row execute function public.reject_reserved_username();
 
 create or replace function public.touch_article() returns trigger
 language plpgsql set search_path = '' as $$

@@ -40,11 +40,24 @@ with sync_playwright() as p:
     page.goto(ROOT)
     page.get_by_role("heading",name="Ideas deserve to be heard.").wait_for()
     if os.getenv("DRAFTLY_SCREENSHOT"): page.screenshot(path=os.environ["DRAFTLY_SCREENSHOT"],full_page=True)
-    page.set_viewport_size({"width":390,"height":844})
-    page.reload()
-    page.get_by_role("heading",name="Ideas deserve to be heard.").wait_for()
-    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-    if os.getenv("DRAFTLY_MOBILE_SCREENSHOT"): page.screenshot(path=os.environ["DRAFTLY_MOBILE_SCREENSHOT"],full_page=True)
+    for width in (320,375,390,430,768,1024,1440,1920):
+        page.set_viewport_size({"width":width,"height":900})
+        for path in ("", "#/discover", "#/article?id=demo-2"):
+            page.goto(ROOT+path)
+            page.wait_for_load_state("domcontentloaded")
+            if path == "":
+                page.get_by_role("heading",name="Ideas deserve to be heard.").wait_for()
+            elif path == "#/discover":
+                page.get_by_role("heading",name="Explore stories").wait_for()
+            else:
+                page.get_by_role("heading",name="What building things teaches us").wait_for()
+            actual=page.evaluate("document.documentElement.scrollWidth")
+            assert actual <= width, f"Horizontal overflow at {width}px on {path or 'home'}: {actual}px"
+    if os.getenv("DRAFTLY_MOBILE_SCREENSHOT"):
+        page.set_viewport_size({"width":390,"height":844})
+        page.goto(ROOT)
+        page.get_by_role("heading",name="Ideas deserve to be heard.").wait_for()
+        page.screenshot(path=os.environ["DRAFTLY_MOBILE_SCREENSHOT"],full_page=True)
     assert not errors, errors
     browser.close()
 print("Browser preview smoke checks passed (desktop and mobile).")
