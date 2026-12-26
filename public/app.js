@@ -1,6 +1,9 @@
 import * as api from './db.js';
-import {esc,words,readingTime,initials,date,cleanTags,route,getRoute,markdown,validateImage} from './utils.js';
+import {esc,words,readingTime,initials,date,cleanTags,route,getRoute,markdown,validateImage,validateImageContent} from './utils.js';
 import {previewStories,previewAuthors} from './preview.js';
+import {DebouncedSaveQueue,canAutosave} from './editor-autosave.js';
+import {articleMetadata,applyMetadata,clearArticleMetadata} from './seo.js';
+import {normalizeSearchQuery} from './search.js';
 const main=document.querySelector('#main'), header=document.querySelector('#header');
 const state={user:null,profile:null,ready:false,connected:false,connectionError:'',generation:0,dirty:false,editor:null,allowLeave:false,theme:localStorage.getItem('draftly-theme')||'light'};
 document.documentElement.dataset.theme=state.theme;
@@ -14,6 +17,13 @@ const btn=(label,href,cls='btn-primary')=>'<a class="btn '+cls+'" href="'+e(href
 function toast(message){const el=document.getElementById('toast');el.textContent=message;el.classList.add('visible');clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.classList.remove('visible'),3500)}
 function fail(message){return '<section class="error-panel"><h2>Something needs attention</h2><p>'+e(message)+'</p><button class="btn btn-outline" data-action="reload">Try again</button></section>'}
 function empty(title,copy,action=''){return '<div class="empty"><h3>'+e(title)+'</h3><p>'+e(copy)+'</p>'+action+'</div>'}
+const recoveryPrefix='draftly:editor:';
+function editorRecoveryKey(editor,id=editor.id){return recoveryPrefix+editor.ownerId+':'+(id||'new')}
+function clearEditorRecovery(editor){if(!editor)return;try{if(editor.recoveryKey)sessionStorage.removeItem(editor.recoveryKey);sessionStorage.removeItem(editorRecoveryKey(editor,null));if(editor.id)sessionStorage.removeItem(editorRecoveryKey(editor,editor.id))}catch{}}
+function clearAllEditorRecovery(){try{for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith(recoveryPrefix))sessionStorage.removeItem(key)}}catch{}}
+function storeEditorRecovery(editor,snapshot){try{editor.recoveryKey=editorRecoveryKey(editor);sessionStorage.setItem(editor.recoveryKey,JSON.stringify({ownerId:editor.ownerId,id:editor.id,title:snapshot.title,subtitle:snapshot.subtitle,body:snapshot.body,tags:snapshot.tags,coverPath:snapshot.coverPath,revision:snapshot.revision,savedAt:Date.now()}))}catch{}}
+function loadEditorRecovery(editor,article){try{const key=editorRecoveryKey(editor),raw=sessionStorage.getItem(key);if(!raw)return null;const saved=JSON.parse(raw),savedAt=Number(saved.savedAt),age=Date.now()-savedAt,serverTime=Date.parse(article?.updated_at||'');if(saved.ownerId!==editor.ownerId||!Number.isFinite(savedAt)||age>7*24*60*60*1000||(Number.isFinite(serverTime)&&savedAt<=serverTime)){sessionStorage.removeItem(key);return null}editor.recoveryKey=key;return saved}catch{return null}}
+function moveEditorRecovery(editor,oldId,newId){try{const from=editorRecoveryKey(editor,oldId),to=editorRecoveryKey(editor,newId),value=sessionStorage.getItem(from);if(value)sessionStorage.setItem(to,value);sessionStorage.removeItem(from);editor.recoveryKey=to}catch{}}
 function avatar(p,size=''){return '<span class="avatar '+size+'">'+(api.avatarUrl(p?.avatar_path)?'<img alt="" src="'+e(api.avatarUrl(p.avatar_path))+'" loading="lazy">':e(initials(p?.display_name)))+'</span>'}
 function authorLink(p){return p?'<a href="'+link('profile',{id:p.id})+'">'+e(p.display_name)+'</a>':'Writer'}
 function count(a,key){return Number(a?.[key]?.[0]?.count||0)}
@@ -32,6 +42,7 @@ const hero=()=>'<section class="hero"><div class="hero-copy"><div class="hero-ki
 const intro=(title,sub,action='')=>'<div class="section-head page-intro"><div><h1 class="section-title">'+e(title)+'</h1><p class="muted">'+e(sub)+'</p></div>'+action+'</div>';
 const topicbar=(tag='',page='discover')=>'<div class="topicbar" aria-label="Topics">'+topics.map(t=>'<a class="chip '+((tag===t.toLowerCase()||(!tag&&t==='All'))?'active':'')+'" href="'+link(page,t==='All'?{}:{tag:t.toLowerCase()})+'">'+e(t)+'</a>').join('')+'</div>';
 let feed={tag:'',rows:[],following:null,offset:0,more:false,generation:0};
+let metadataArticle=null;
 function side(rows){const people=[...new Map(rows.filter(a=>a.profiles&&a.profiles.id!==state.user?.id).map(a=>[a.profiles.id,a.profiles])).values()].slice(0,3);return '<aside class="sidebar"><div class="side-block"><h3>Writers to discover</h3>'+(people.length?people.map(p=>'<a class="writer" href="'+link('profile',{id:p.id})+'">'+avatar(p)+'<span><span class="writer-name">'+e(p.display_name)+'</span><small>@'+e(p.username)+'</small></span><span style="margin-left:auto">↗</span></a>').join(''):'<p class="muted">Writers will appear as stories are published.</p>')+'</div><div class="side-cta"><h3>Your next great story starts here.</h3><p>Write, draft and publish in your own voice.</p>'+btn('Open editor',route('editor'),'btn-dark')+'</div></aside>'}
 async function feedPage(page,params,gen){
  const tag=params.get('tag')||'';let following=null;
@@ -49,9 +60,9 @@ function authPage(page){if(state.user&&page!=='reset')return '<div class="page">
  const fields=(isSignup?'<div class="field"><label for="name">Display name</label><input id="name" name="name" autocomplete="name" maxlength="80" required placeholder="Your name"></div>':'')+(!isReset?'<div class="field"><label for="email">Email address</label><input id="email" type="email" name="email" autocomplete="email" required placeholder="you@example.com"></div>':'')+(!isForgot?'<div class="field"><label for="password">Password</label><input id="password" type="password" name="password" minlength="'+(isSignup||isReset?8:1)+'" autocomplete="'+(isSignup||isReset?'new-password':'current-password')+'" required placeholder="'+(isSignup||isReset?'At least 8 characters':'Your password')+'"></div>':'');
  return '<div class="page"><div class="auth-shell"><div class="auth-visual"><a class="brand" href="#/">draftly<span>.</span></a><h2>Where ideas<br>become <em>stories.</em></h2><p style="color:#c9cdc2">A home for what you have to say.</p></div><div class="auth-content stack"><h1>'+title+'</h1><p class="muted">'+(isSignup?'Find your people. Tell your story.':isForgot?'We’ll email you a password recovery link.':isReset?'Choose a password for your account.':'Continue your writing journey.')+'</p>'+(!state.connected?'<div class="notice"><strong>Supabase not connected</strong><a href="#/setup" class="text-link">Setup guide</a></div>':'')+(!isForgot&&!isReset?'<button class="btn btn-outline full" data-action="google" '+(!state.connected?'disabled':'')+'>Continue with Google</button><div class="separator">or use email</div>':'')+'<form id="auth-form" data-mode="'+page+'" class="stack">'+fields+'<div class="form-error" role="alert"></div><div class="form-success" role="status"></div><button class="btn btn-primary full" type="submit" '+(!state.connected?'disabled':'')+'>'+(isSignup?'Create account':isForgot?'Send recovery link':isReset?'Update password':'Sign in')+'</button></form>'+(!isSignup&&!isForgot&&!isReset?'<a class="text-link" href="#/forgot">Forgot password?</a>':'')+'<p class="center muted">'+(isSignup?'Already have an account? <a class="text-link" href="#/signin">Sign in</a>':isForgot||isReset?'<a class="text-link" href="#/signin">Back to sign in</a>':'New to Draftly? <a class="text-link" href="#/signup">Create an account</a>')+'</p></div></div></div>';
 }
-async function searchPage(params){const query=(params.get('q')||'').slice(0,120).trim();const rows=query?(state.connected?await api.resolveCovers(await api.search(query)):previewStories.filter(x=>(x.title+' '+x.subtitle+' '+x.tags.join(' ')+' '+x.body).toLowerCase().includes(query.toLowerCase()))):[];return '<div class="page">'+intro('Search Draftly','Find stories, topics and ideas.')+'<form id="main-search" class="row" style="margin-bottom:25px"><div class="field" style="flex:1"><label class="sr-only" for="search-input">Search stories</label><input id="search-input" name="query" maxlength="120" type="search" value="'+e(query)+'" placeholder="What are you curious about?" required></div><button class="btn btn-primary">Search</button></form>'+(query?'<p class="muted">'+rows.length+' result'+(rows.length===1?'':'s')+' for “'+e(query)+'”</p>'+cards(rows):empty('Find something worth reading','Search by story title, topic or keyword.'))+'</div>'}
-async function articlePage(params){const id=params.get('id');let a=state.connected?await api.story(id):previewStories.find(x=>x.id===id);if(!a)return '<div class="page">'+empty('Story not found','It may be private, unpublished or removed.',btn('Explore stories',route()))+'</div>';
- a={...a,coverUrl:await api.coverUrl(a.cover_path)};const own=state.user?.id===a.author_id;let liked=false,bookmarked=false,following=false,replies=[];
+async function searchPage(params){const query=normalizeSearchQuery(params.get('q'));const rows=query?(state.connected?await api.resolveCovers(await api.search(query)):previewStories.filter(x=>(x.title+' '+x.subtitle+' '+x.tags.join(' ')+' '+x.body).toLowerCase().includes(query.toLowerCase()))):[];return '<div class="page">'+intro('Search Draftly','Find stories, topics and ideas.')+'<form id="main-search" class="row" style="margin-bottom:25px"><div class="field" style="flex:1"><label class="sr-only" for="search-input">Search stories</label><input id="search-input" name="query" maxlength="120" type="search" value="'+e(query)+'" placeholder="What are you curious about?" required></div><button class="btn btn-primary">Search</button></form>'+(query?'<p class="muted">'+rows.length+' result'+(rows.length===1?'':'s')+' for “'+e(query)+'”</p>'+cards(rows):empty('Find something worth reading','Search by story title, topic or keyword.'))+'</div>'}
+async function articlePage(params,gen){const id=params.get('id');let a=state.connected?await api.story(id):previewStories.find(x=>x.id===id);if(!a)return '<div class="page">'+empty('Story not found','It may be private, unpublished or removed.',btn('Explore stories',route()))+'</div>';
+ a={...a,coverUrl:await api.coverUrl(a.cover_path)};if(gen===state.generation)metadataArticle=a;const own=state.user?.id===a.author_id;let liked=false,bookmarked=false,following=false,replies=[];
  if(state.connected){replies=await api.comments(id);if(state.user&&a.status==='published'){[liked,bookmarked,following]=await Promise.all([api.liked(id,state.user.id),api.bookmarked(id,state.user.id),own?false:api.isFollowing(a.author_id,state.user.id)])}}
  const taglinks=(a.tags||[]).map(t=>'<a class="tag" href="'+link('discover',{tag:t})+'">'+e(t)+'</a>').join(' ');
  return '<div class="page"><article class="article"><a class="muted text-link" href="#/">← All stories</a><div class="row" style="margin-top:22px">'+taglinks+(a.status==='draft'?'<span class="pill">Private draft</span>':'')+'</div><h1>'+e(a.title)+'</h1><p class="dek">'+e(a.subtitle)+'</p><div class="article-author">'+avatar(a.profiles)+'<div><strong>'+authorLink(a.profiles)+'</strong><br><small>'+e(date(a.published_at||a.updated_at))+' · '+readingTime(a.body)+' min read</small></div>'+(own?btn('Edit story',route('editor',{id}),'btn-outline'):'<button class="btn btn-outline follow" data-action="follow" data-id="'+e(a.author_id)+'" data-active="'+following+'">'+(following?'Following':'Follow')+'</button>')+'</div>'+cover(a,true)+'<div class="prose">'+markdown(a.body)+'</div>'+(a.status==='published'?'<div class="article-actions"><button class="btn btn-outline '+(liked?'active':'')+'" data-action="like" data-id="'+e(id)+'" data-active="'+liked+'">♡ '+count(a,'likes')+' '+(liked?'Liked':'Like')+'</button><button class="btn btn-outline '+(bookmarked?'active':'')+'" data-action="bookmark" data-id="'+e(id)+'" data-active="'+bookmarked+'">'+(bookmarked?'✓ Saved':'＋ Save')+'</button><button class="btn btn-outline" data-action="share">Share ↗</button><span class="muted" style="margin-left:auto">'+replies.length+' responses</span></div><section class="stack"><h2>Responses</h2>'+(state.user?'<form id="comment-form" class="stack" data-id="'+e(id)+'"><div class="field"><label for="response">Join the conversation</label><textarea id="response" name="body" maxlength="2000" required placeholder="Share your thoughts…"></textarea></div><div class="form-error" role="alert"></div><button class="btn btn-primary" style="justify-self:start">Post response</button></form>':'<p class="muted"><a class="text-link" href="#/signin">Sign in</a> to join the conversation.</p>')+(replies.length?replies.map(c=>'<div class="comment">'+avatar(c.profiles)+'<div><strong>'+authorLink(c.profiles)+'</strong> <small>'+e(date(c.created_at))+'</small><p>'+e(c.body)+'</p>'+((state.user?.id===c.author_id||own)?'<button class="text-link muted" data-action="delete-comment" data-id="'+e(c.id)+'">Delete</button>':'')+'</div></div>').join(''):'<p class="muted">No responses yet.</p>')+'</section>':'')+'</article></div>';
@@ -63,12 +74,23 @@ async function profilePage(params){const id=params.get('id')||state.user?.id;if(
  return '<div class="page"><section class="panel profile-top">'+avatar(p,'avatar-lg')+'<div style="flex:1"><h1>'+e(p.display_name)+'</h1><p class="muted">@'+e(p.username)+'</p><p>'+e(p.bio||'Writing my own story.')+'</p><div class="row"><span><strong>'+followers+'</strong> <small>'+quantity(followers,'follower').split(' ').slice(1).join(' ')+'</small></span><span><strong>'+following+'</strong> <small>following</small></span></div></div><div class="row">'+(own?btn('Edit profile',route('settings'),'btn-outline')+btn('My stories',route('dashboard')):'<button class="btn btn-primary" data-action="follow" data-id="'+e(id)+'" data-active="'+followed+'">'+(followed?'Following':'Follow')+'</button>')+'</div></section><h2 style="margin-bottom:18px">Published stories</h2>'+cards(rows)+'</div>'}
 async function settings(){if(!state.user)return locked('Profile settings','Manage your personal details.');const p=await api.profile(state.user.id);if(!p)throw Error('Profile missing. Verify that you ran the complete schema.');return '<div class="page">'+intro('Profile settings','Make your profile your own.')+'<div class="panel profile-form stack"><form id="profile-form" class="stack"><div class="row">'+avatar(p,'avatar-lg')+'<div class="field"><label for="avatar-file">Profile photo</label><input id="avatar-file" name="avatar" type="file" accept="image/jpeg,image/png,image/webp,image/avif"><small>Maximum 2 MB.</small></div></div><div class="field"><label for="display-name">Display name</label><input id="display-name" name="display_name" required maxlength="80" value="'+e(p.display_name)+'"></div><div class="field"><label for="username">Username</label><input id="username" name="username" required maxlength="40" pattern="[a-z0-9_]{3,40}" autocomplete="username" value="'+e(p.username)+'"><small id="username-status" aria-live="polite">3–40 lowercase letters, numbers or underscores. Availability is checked as you type.</small></div><div class="field"><label for="bio">Bio</label><textarea id="bio" name="bio" maxlength="500">'+e(p.bio)+'</textarea></div><div class="form-error" role="alert"></div><button class="btn btn-primary" style="justify-self:start">Save profile</button></form><div class="settings-row"><strong>Account</strong><p class="muted">'+e(state.user.email||'Google account')+'</p><button class="btn btn-outline" data-action="signout">Sign out</button></div></div></div>'}
 async function notificationPage(){if(!state.user)return locked('Notifications','Stay up to date with activity on your stories.');const rows=await api.notifications(state.user.id);return '<div class="page">'+intro('Notifications','Activity from your community.',rows.some(n=>!n.read_at)?'<button class="btn btn-outline" data-action="mark-read">Mark all as read</button>':'')+'<div class="dash-list">'+(rows.length?rows.map(n=>'<a class="notification '+(!n.read_at?'unread':'')+'" href="'+link(n.article_id?'article':'profile',{id:n.article_id||n.actor_id})+'" data-notification="'+e(n.id)+'">'+avatar(n.actor)+'<div><strong>'+e(n.actor?.display_name||'Someone')+'</strong> '+(n.kind==='follow'?'followed you':n.kind==='like'?'liked your story':'responded to your story')+'<br><small>'+e(date(n.created_at))+'</small></div>'+(!n.read_at?'<span class="n-dot" aria-label="Unread"></span>':'')+'</a>').join(''):empty('You are all caught up','New likes, comments and followers will appear here.'))+'</div></div>'}
-async function editorPage(params){if(!state.user)return locked('Start writing','A quiet space for your next big idea.');const id=params.get('id');let a=id?await api.story(id):null;if(id&&(!a||a.author_id!==state.user.id))return '<div class="page">'+empty('You cannot edit this story','Only the owner can edit a story.')+'</div>';
- state.editor={id:a?.id||null,coverPath:a?.cover_path||null,coverUrl:await api.coverUrl(a?.cover_path),status:a?.status||'draft'};state.dirty=false;
- return '<div class="page"><div class="editor"><div class="editor-bar"><div><a class="text-link muted" href="#/dashboard">← My stories</a><h2 style="font-size:27px;margin-top:8px">'+(id?'Edit your story':'A blank page')+'</h2></div><div class="row"><span id="save-status" class="muted">'+(id?'Saved':'Not saved')+'</span><button class="btn btn-outline" data-action="save-draft">'+(a?.status==='published'?'Save as draft':'Save draft')+'</button><button class="btn btn-primary" data-action="publish">'+(a?.status==='published'?'Update story':'Publish story')+'</button></div></div><form id="editor-form" class="editor-main"><div class="editor-canvas stack"><label class="sr-only" for="story-title">Story title</label><input id="story-title" class="title-input" name="title" maxlength="180" placeholder="Your story title…" value="'+e(a?.title)+'"><div class="field"><label for="subtitle">Subtitle</label><input id="subtitle" name="subtitle" maxlength="300" value="'+e(a?.subtitle)+'" placeholder="A short introduction (optional)"></div><div class="editor-toolbar" aria-label="Formatting toolbar"><button type="button" data-format="heading" title="Heading">H2</button><button type="button" data-format="bold" title="Bold">B</button><button type="button" data-format="italic" title="Italic"><i>I</i></button><button type="button" data-format="quote" title="Quote">❝</button><button type="button" data-format="list" title="Bullet list">• List</button><button type="button" data-format="code" title="Inline code">Code</button><button type="button" data-action="preview">Preview</button></div><div class="field"><label for="story-body">Story</label><textarea id="story-body" name="body" maxlength="200000" placeholder="Every great story begins with an idea…">'+e(a?.body)+'</textarea><div id="body-preview" class="prose" hidden></div><small id="word-count">'+words(a?.body)+' words · '+readingTime(a?.body)+' min read</small></div><div class="form-error" role="alert"></div></div><aside class="panel stack" style="align-self:start"><h3>Story settings</h3><div class="field"><label for="tags">Topics</label><input id="tags" name="tags" maxlength="160" value="'+e((a?.tags||[]).join(', '))+'" placeholder="design, writing"><small>Up to five, separated by commas.</small></div><div class="field"><label for="cover">Cover image</label><div class="cover-input"><div id="cover-preview">'+(state.editor.coverUrl?'<img src="'+e(state.editor.coverUrl)+'" alt="Current cover">':'<small>Optional story cover</small>')+'</div><input id="cover" name="cover" type="file" accept="image/jpeg,image/png,image/webp,image/avif"><button class="btn btn-outline btn-small" type="button" data-action="remove-cover">Remove cover</button><small>JPEG, PNG, WebP or AVIF, up to 5 MB.</small></div></div><div class="notice" style="margin:0">Drafts stay private until you publish.</div></aside></form></div></div>'}
+async function editorPage(params){
+ if(!state.user)return locked('Start writing','A quiet space for your next big idea.');
+ const id=params.get('id');let a=id?await api.story(id):null;
+ if(id&&(!a||a.author_id!==state.user.id))return '<div class="page">'+empty('You cannot edit this story','Only the owner can edit a story.')+'</div>';
+ const editor={id:a?.id||null,ownerId:state.user.id,coverPath:a?.cover_path||null,coverUrl:await api.coverUrl(a?.cover_path),status:a?.status||'draft',revision:0};
+ const recovered=loadEditorRecovery(editor,a);if(recovered){editor.coverPath=recovered.coverPath;editor.coverUrl=recovered.coverPath?await api.coverUrl(recovered.coverPath):'';editor.revision=Number(recovered.revision)||0}
+ editor.autosaver=new DebouncedSaveQueue(snapshot=>persistEditorSnapshot(editor,snapshot),{delay:1500,onState:saveState=>updateEditorSaveState(editor,saveState)});
+ state.editor=editor;state.dirty=Boolean(recovered);
+ const title=recovered?.title??a?.title??'',subtitle=recovered?.subtitle??a?.subtitle??'',body=recovered?.body??a?.body??'',tags=recovered?.tags??a?.tags??[];
+ const initial=recovered?'Recovered unsaved changes':id?'Saved':'Not saved';
+ const html='<div class="page"><div class="editor"><div class="editor-bar"><div><a class="text-link muted" href="#/dashboard">← My stories</a><h2 style="font-size:27px;margin-top:8px">'+(id?'Edit your story':'A blank page')+'</h2></div><div class="row"><span id="save-status" class="muted">'+initial+'</span><button class="btn btn-outline" data-action="save-draft">'+(a?.status==='published'?'Save as draft':'Save draft')+'</button><button class="btn btn-primary" data-action="publish">'+(a?.status==='published'?'Update story':'Publish story')+'</button></div></div><form id="editor-form" class="editor-main"><div class="editor-canvas stack"><label class="sr-only" for="story-title">Story title</label><input id="story-title" class="title-input" name="title" maxlength="180" placeholder="Your story title…" value="'+e(title)+'"><div class="field"><label for="subtitle">Subtitle</label><input id="subtitle" name="subtitle" maxlength="300" value="'+e(subtitle)+'" placeholder="A short introduction (optional)"></div><div class="editor-toolbar" aria-label="Formatting toolbar"><button type="button" data-format="heading" title="Heading">H2</button><button type="button" data-format="bold" title="Bold">B</button><button type="button" data-format="italic" title="Italic"><i>I</i></button><button type="button" data-format="quote" title="Quote">❝</button><button type="button" data-format="list" title="Bullet list">• List</button><button type="button" data-format="code" title="Inline code">Code</button><button type="button" data-action="preview">Preview</button></div><div class="field"><label for="story-body">Story</label><textarea id="story-body" name="body" maxlength="200000" placeholder="Every great story begins with an idea…">'+e(body)+'</textarea><div id="body-preview" class="prose" hidden></div><small id="word-count">'+words(body)+' words · '+readingTime(body)+' min read</small></div><div class="form-error" role="alert"></div></div><aside class="panel stack" style="align-self:start"><h3>Story settings</h3><div class="field"><label for="tags">Topics</label><input id="tags" name="tags" maxlength="160" value="'+e(tags.join(', '))+'" placeholder="design, writing"><small>Up to five, separated by commas.</small></div><div class="field"><label for="cover">Cover image</label><div class="cover-input"><div id="cover-preview">'+(editor.coverUrl?'<img src="'+e(editor.coverUrl)+'" alt="Current cover">':'<small>Optional story cover</small>')+'</div><input id="cover" name="cover" type="file" accept="image/jpeg,image/png,image/webp,image/avif"><button class="btn btn-outline btn-small" type="button" data-action="remove-cover">Remove cover</button><small>JPEG, PNG, WebP or AVIF, up to 5 MB.</small></div></div><div class="notice" style="margin:0">Drafts auto-save privately. Published stories require an explicit update.</div></aside></form></div></div>';
+ if(recovered&&canAutosave(editor.status))editor.autosaver.schedule(captureEditorSnapshot(editor,'draft',true));
+ return html;
+}
 let lastHash=location.hash||'#/';
 async function render(){
-  const gen=++state.generation;renderHeader();const {page,params}=current();
+  const gen=++state.generation;renderHeader();const {page,params}=current();metadataArticle=null;
   main.innerHTML=wait();let html='';
   try{
     if(state.connectionError&&page!=='setup')html='<div class="page">'+fail(state.connectionError)+btn('Setup guide',route('setup'),'btn-outline')+'</div>';
@@ -77,7 +99,7 @@ async function render(){
       case 'setup':html=setupPage();break;
       case 'signin':case 'signup':case 'forgot':case 'reset':html=authPage(page);break;
       case 'search':html=await searchPage(params);break;
-      case 'article':html=await articlePage(params);break;
+      case 'article':html=await articlePage(params,gen);break;
       case 'dashboard':html=await dashboard();break;
       case 'bookmarks':html=await bookmarks();break;
       case 'profile':html=await profilePage(params);break;
@@ -88,12 +110,14 @@ async function render(){
     }
   }catch(err){html='<div class="page">'+fail(err.message||'Unable to load this page.')+'</div>'}
   if(gen!==state.generation)return;
-  main.innerHTML=html;lastHash=location.hash||'#/';const articleTitle=page==='article'?main.querySelector?.('.article h1')?.textContent:null;document.title=articleTitle?articleTitle+' · Draftly':page?page.replace(/^./,s=>s.toUpperCase())+' · Draftly':'Draftly — Where ideas become stories.';
+  main.innerHTML=html;lastHash=location.hash||'#/';
+  if(page==='article'&&metadataArticle)applyMetadata(articleMetadata(metadataArticle,location.href));
+  else{const pageTitle=page?page.replace(/^./,s=>s.toUpperCase())+' · Draftly':'Draftly — Where ideas become stories.';clearArticleMetadata(document,{title:pageTitle,url:location.href})}
 }
 function authRedirect(recovery=false){const u=new URL(location.href);u.hash='';u.search='';if(recovery)u.searchParams.set('recovery','1');return u.href}
 async function syncUser(session){
   const previous=state.user?.id;state.user=session?.user||null;
-  if(previous!==state.user?.id){api.clearMediaCache();state.profile=null;state.editor=null;state.dirty=false}
+  if(previous!==state.user?.id){api.clearMediaCache();if(previous)clearAllEditorRecovery();state.editor?.autosaver?.cancel();state.profile=null;state.editor=null;state.dirty=false}
   if(state.user){try{state.profile=await api.profile(state.user.id)}catch{state.profile=null}}
 }
 async function init(){
@@ -111,9 +135,12 @@ window.addEventListener('hashchange',()=>{
  if(!state.ready)return;
  if(state.dirty&&!state.allowLeave&&current().page==='editor'&&location.hash===lastHash)return;
  if(state.dirty&&!state.allowLeave&&!confirm('Leave the editor? Unsaved changes will be lost.')){history.replaceState(null,'',lastHash);return}
+ if(state.dirty&&state.editor){const snapshot=captureEditorSnapshot(state.editor,'draft',true);if(snapshot)storeEditorRecovery(state.editor,snapshot)}
+ state.editor?.autosaver?.cancel();
  state.allowLeave=false;state.dirty=false;window.scrollTo({top:0,behavior:'instant'});render();
 });
-window.addEventListener('beforeunload',ev=>{if(state.dirty){ev.preventDefault();ev.returnValue=''}});
+window.addEventListener('beforeunload',ev=>{if(state.dirty){const snapshot=captureEditorSnapshot(state.editor,'draft',true);if(snapshot)storeEditorRecovery(state.editor,snapshot);ev.preventDefault();ev.returnValue=''}});
+window.addEventListener('online',()=>{const editor=state.editor;if(editor?.status==='draft'&&editor.autosaver?.latest)editor.autosaver.flush().catch(()=>{})});
 function errorIn(form,message){form?.querySelector('.form-error')?.replaceChildren(document.createTextNode(message))}
 async function busy(el,task){if(el?.disabled)return;if(el)el.disabled=true;try{await task()}catch(err){toast(err.message||'Something went wrong.')}finally{if(el)el.disabled=false}}
 async function authSubmit(form){
@@ -133,28 +160,68 @@ async function authSubmit(form){
     }
   }catch(err){errorIn(form,err.message)}finally{button.disabled=false}
 }
-async function saveStory(status){
- if(!requireUser()||!state.editor)return;const form=document.getElementById('editor-form');if(!form)return;
- const fields=new FormData(form);const title=String(fields.get('title')||'').trim(),body=String(fields.get('body')||''),subtitle=String(fields.get('subtitle')||'').trim(),tags=cleanTags(fields.get('tags')),file=fields.get('cover');
- errorIn(form,'');if(status==='published'&&(!title||!body.trim())){errorIn(form,'Add a title and story body before publishing.');return}
- if(status==='draft'&&state.editor.status==='published'&&!confirm('Unpublish this story and save it as a private draft?'))return;
- const editor=state.editor,statusEl=document.getElementById('save-status');let uploaded=null;statusEl.textContent='Saving…';
- const controls=[...document.querySelectorAll('[data-action="save-draft"],[data-action="publish"]')];controls.forEach(b=>b.disabled=true);
+function captureEditorSnapshot(editor,status,automatic=false){
+ const form=document.getElementById('editor-form');if(!form)return null;const fields=new FormData(form);
+ return {title:String(fields.get('title')||'').trim(),subtitle:String(fields.get('subtitle')||'').trim(),body:String(fields.get('body')||''),tags:cleanTags(fields.get('tags')),file:fields.get('cover'),coverPath:editor.coverPath,status,automatic,revision:editor.revision};
+}
+function updateEditorSaveState(editor,saveState){
+ if(state.editor!==editor)return;const statusEl=document.getElementById('save-status');if(!statusEl)return;
+ if(saveState.status==='saving'){statusEl.textContent='Saving…';return}
+ if(saveState.status==='failed'){statusEl.textContent=(globalThis.navigator?.onLine===false?'Offline':'Save failed')+' · kept on this device';return}
+ if(saveState.status==='saved'){
+  if(saveState.result?.revision===editor.revision){state.dirty=false;if(!saveState.result?.localOnly)clearEditorRecovery(editor);statusEl.textContent=saveState.result?.localOnly?'Saved on this device':'Saved'}
+  else statusEl.textContent='Unsaved changes';
+  return;
+ }
+ statusEl.textContent='Unsaved changes';
+}
+async function persistEditorSnapshot(editor,snapshot){
+ if(!state.user||state.user.id!==editor.ownerId)throw Error('Your session changed. Sign in again before saving.');
+ if(snapshot.automatic&&editor.status!=='draft')return {revision:snapshot.revision,localOnly:true};
+ if(snapshot.automatic&&!snapshot.title&&!snapshot.body.trim()&&!snapshot.subtitle&&!snapshot.tags.length&&!snapshot.file?.size){storeEditorRecovery(editor,snapshot);return {revision:snapshot.revision,localOnly:true}}
+ let uploaded=null;
  try{
-   if(file?.size){validateImage(file,5242880);uploaded=await api.upload(file,state.user.id,'draftly-covers')}
-   const payload={title:title||'Untitled story',subtitle,body,tags,status,cover_path:uploaded||editor.coverPath||null};
-   let row;if(editor.id){row=await api.result(api.db.from('articles').update(payload).eq('id',editor.id).select('id,status,cover_path').single())}
-   else{row=await api.result(api.db.from('articles').insert({...payload,author_id:state.user.id}).select('id,status,cover_path').single())}
-   editor.id=row.id;editor.status=row.status;editor.coverPath=row.cover_path;state.dirty=false;
-   statusEl.textContent='Saved';toast(status==='published'?'Story published.':'Draft saved.');
-   if(status==='published'){state.allowLeave=true;navigate('article',{id:row.id})}
-   else{history.replaceState(null,'',route('editor',{id:row.id}));lastHash=location.hash;form.querySelector('[name=title]').value=payload.title;form.querySelector('[name=cover]').value='';editor.coverUrl=await api.coverUrl(editor.coverPath);document.getElementById('cover-preview').innerHTML=editor.coverUrl?'<img src="'+e(editor.coverUrl)+'" alt="Current cover">':'<small>Optional story cover</small>';document.querySelector('[data-action=save-draft]').textContent='Save draft';document.querySelector('[data-action=publish]').textContent='Publish story'}
- }catch(err){if(uploaded){try{await api.result(api.db.storage.from('draftly-covers').remove([uploaded]))}catch{}}statusEl.textContent='Not saved';errorIn(form,err.message||'Could not save story.')}
- finally{controls.forEach(b=>b.disabled=false)}
+  if(snapshot.file?.size){validateImage(snapshot.file,5242880);uploaded=await api.upload(snapshot.file,editor.ownerId,'draftly-covers')}
+  const payload={title:snapshot.title||'Untitled story',subtitle:snapshot.subtitle,body:snapshot.body,tags:snapshot.tags,status:snapshot.status,cover_path:uploaded||snapshot.coverPath||null};
+  const oldId=editor.id;let row;
+  if(editor.id)row=await api.result(api.db.from('articles').update(payload).eq('id',editor.id).eq('author_id',editor.ownerId).select('id,status,cover_path').single());
+  else row=await api.result(api.db.from('articles').insert({...payload,author_id:editor.ownerId}).select('id,status,cover_path').single());
+  editor.id=row.id;editor.status=row.status;editor.coverPath=row.cover_path;
+  if(!oldId&&row.id)moveEditorRecovery(editor,oldId,row.id);
+  if(state.editor===editor&&current().page==='editor'&&!oldId){history.replaceState(null,'',route('editor',{id:row.id}));lastHash=location.hash}
+  if(state.editor===editor&&snapshot.revision===editor.revision){
+   const form=document.getElementById('editor-form');if(form){form.querySelector('[name=title]').value=payload.title;form.querySelector('[name=cover]').value=''}
+   editor.coverUrl=await api.coverUrl(editor.coverPath);
+   const preview=document.getElementById('cover-preview');if(preview)preview.innerHTML=editor.coverUrl?'<img src="'+e(editor.coverUrl)+'" alt="Current cover">':'<small>Optional story cover</small>';
+   const saveButton=document.querySelector('[data-action=save-draft]'),publishButton=document.querySelector('[data-action=publish]');if(saveButton)saveButton.textContent=row.status==='published'?'Save as draft':'Save draft';if(publishButton)publishButton.textContent=row.status==='published'?'Update story':'Publish story';
+  }
+  return {revision:snapshot.revision,row,status:snapshot.status,automatic:snapshot.automatic};
+ }catch(error){if(uploaded){try{await api.result(api.db.storage.from('draftly-covers').remove([uploaded]))}catch{}}throw error}
+}
+async function saveStory(status){
+ if(!requireUser()||!state.editor)return;const form=document.getElementById('editor-form');if(!form)return;const editor=state.editor;
+ errorIn(form,'');const fields=new FormData(form),title=String(fields.get('title')||'').trim(),body=String(fields.get('body')||'');
+ if(status==='published'&&(!title||!body.trim())){errorIn(form,'Add a title and story body before publishing.');return}
+ if(status==='draft'&&editor.status==='published'&&!confirm('Unpublish this story and save it as a private draft?'))return;
+ if(editor.manualSave)return;
+ const snapshot=captureEditorSnapshot(editor,status);editor.manualSave=true;
+ const controls=[...document.querySelectorAll('[data-action="save-draft"],[data-action="publish"]')];controls.forEach(button=>button.disabled=true);
+ try{
+  const result=await editor.autosaver.saveNow(snapshot);
+  if(state.editor!==editor)return;
+  toast(status==='published'?'Story published.':'Draft saved.');
+  if(status==='published'&&snapshot.revision===editor.revision&&result?.row){state.allowLeave=true;navigate('article',{id:result.row.id})}
+ }catch(error){errorIn(form,error.message||'Could not save story.')}
+ finally{editor.manualSave=false;controls.forEach(button=>button.disabled=false)}
+}
+function markEditorChanged(){
+ const editor=state.editor;if(!editor)return;editor.revision++;state.dirty=true;
+ const snapshot=captureEditorSnapshot(editor,'draft',true);if(!snapshot)return;storeEditorRecovery(editor,snapshot);
+ const status=document.getElementById('save-status');if(canAutosave(editor.status))editor.autosaver.schedule(snapshot);else if(status)status.textContent='Unsaved changes · save or publish manually';
 }
 document.addEventListener('submit',async ev=>{
  const form=ev.target;if(!(form instanceof HTMLFormElement))return;ev.preventDefault();
- if(form.id==='header-search'||form.id==='main-search'){const q=String(new FormData(form).get('query')||'').trim();navigate('search',q?{q}:{});return}
+ if(form.id==='header-search'||form.id==='main-search'){const q=normalizeSearchQuery(new FormData(form).get('query'));navigate('search',q?{q}:{});return}
  if(form.id==='auth-form'){await authSubmit(form);return}
  if(form.id==='editor-form'){await saveStory('draft');return}
  if(form.id==='comment-form'){
@@ -168,7 +235,7 @@ document.addEventListener('submit',async ev=>{
  }
 });
 document.addEventListener('input',ev=>{
- if(ev.target.closest('#editor-form')){state.dirty=true;document.getElementById('save-status').textContent='Unsaved changes';const area=document.getElementById('story-body');document.getElementById('word-count').textContent=words(area.value)+' words · '+readingTime(area.value)+' min read'}
+ if(ev.target.closest('#editor-form')){markEditorChanged();const area=document.getElementById('story-body');document.getElementById('word-count').textContent=words(area.value)+' words · '+readingTime(area.value)+' min read'}
  if(ev.target.id==='username'){
   clearTimeout(usernameCheckTimer);const input=ev.target,status=document.getElementById('username-status'),value=input.value.trim(),token=++usernameCheckToken;
   if(!status)return;
@@ -181,8 +248,9 @@ document.addEventListener('input',ev=>{
 const reservedUsernames=new Set(['admin','api','auth','blog','dashboard','discover','login','logout','notifications','profile','settings','signin','signup','support','system','write']);
 let usernameCheckTimer,usernameCheckToken=0;
 let objectUrl='';
-document.addEventListener('change',ev=>{
- if(ev.target.id==='cover'){const file=ev.target.files?.[0];if(!file)return;try{validateImage(file,5242880);if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl=URL.createObjectURL(file);const img=document.createElement('img');img.src=objectUrl;img.alt='Selected cover';document.getElementById('cover-preview').replaceChildren(img);state.dirty=true;document.getElementById('save-status').textContent='Unsaved changes'}catch(err){ev.target.value='';toast(err.message)}}
+let coverValidationToken=0;
+document.addEventListener('change',async ev=>{
+ if(ev.target.id==='cover'){const file=ev.target.files?.[0];if(!file)return;const token=++coverValidationToken;try{validateImage(file,5242880);await validateImageContent(file);if(token!==coverValidationToken)return;if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl=URL.createObjectURL(file);const img=document.createElement('img');img.src=objectUrl;img.alt='Selected cover';document.getElementById('cover-preview').replaceChildren(img);markEditorChanged()}catch(err){if(token!==coverValidationToken)return;ev.target.value='';toast(err.message)}}
 });
 document.addEventListener('click',async ev=>{
  if(ev.target.closest('#skip-link')){ev.preventDefault();main.focus();main.scrollIntoView();return}
@@ -193,7 +261,7 @@ document.addEventListener('click',async ev=>{
  if(action==='theme'){state.theme=state.theme==='dark'?'light':'dark';localStorage.setItem('draftly-theme',state.theme);document.documentElement.dataset.theme=state.theme;renderHeader();return}
  if(action==='reload'){render();return}
  if(action==='preview'){const area=document.getElementById('story-body'),prev=document.getElementById('body-preview');area.hidden=!area.hidden;prev.hidden=!area.hidden;prev.innerHTML=markdown(area.value);button.textContent=area.hidden?'Edit':'Preview';return}
- if(action==='remove-cover'){state.editor.coverPath=null;state.editor.coverUrl='';document.getElementById('cover').value='';document.getElementById('cover-preview').innerHTML='<small>Optional story cover</small>';state.dirty=true;document.getElementById('save-status').textContent='Unsaved changes';return}
+ if(action==='remove-cover'){state.editor.coverPath=null;state.editor.coverUrl='';document.getElementById('cover').value='';document.getElementById('cover-preview').innerHTML='<small>Optional story cover</small>';markEditorChanged();return}
  if(action==='save-draft'||action==='publish'){await saveStory(action==='publish'?'published':'draft');return}
  if(action==='share'){try{await navigator.clipboard.writeText(location.href);toast('Story link copied.')}catch{prompt('Copy this story link:',location.href)}return}
  if(action==='more'){await busy(button,async()=>{const gen=feed.generation,extra=await api.resolveCovers(await api.stories({tag:feed.tag,following:feed.following,offset:feed.offset}));if(gen!==state.generation)return;feed.offset+=extra.length;const seen=new Set(feed.rows.map(x=>x.id));feed.rows.push(...extra.filter(x=>!seen.has(x.id)));feed.more=extra.length===12;document.getElementById('feed-cards').innerHTML=cards(feed.rows);if(!feed.more)document.getElementById('load-more').replaceChildren()});return}

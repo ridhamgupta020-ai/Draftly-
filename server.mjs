@@ -19,4 +19,4 @@ createServer(async(req,res)=>{
   res.writeHead(200,{'Content-Type':types[extname(path)]||'application/octet-stream','X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin-when-cross-origin','Cache-Control':'no-cache'});
   res.end(req.method==='HEAD'?undefined:data);
  }catch{res.writeHead(404,{'Content-Type':'text/plain'});res.end('Not found')}
-}).listen(port,'0.0.0.0',()=>console.log('Draftly available on http://localhost:'+port));
+}).listen(port,'127.0.0.1',()=>console.log('Draftly available on http://localhost:'+port));
