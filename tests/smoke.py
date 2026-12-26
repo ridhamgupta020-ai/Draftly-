@@ -9,7 +9,7 @@ import subprocess
 import time
 from pathlib import Path
 from urllib.request import urlopen
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ROOT=Path(__file__).resolve().parents[1]
 BASE=os.getenv("DRAFTLY_TEST_URL","http://127.0.0.1:4173/")
@@ -39,12 +39,12 @@ try:
 
         page.goto(BASE)
         page.get_by_role("heading",name="Ideas deserve to be heard.").wait_for()
-        assert page.locator(".story-card").count()==4
+        expect(page.locator(".story-card")).to_have_count(4)
         page.get_by_role("link",name="Explore stories",exact=True).click()
         page.get_by_role("heading",name="Explore stories").wait_for()
         page.locator(".topicbar").first.get_by_role("link",name="Technology",exact=True).click()
         page.get_by_role("link",name="What building things teaches us",exact=True).first.wait_for()
-        assert page.locator(".story-card").count()==1
+        expect(page.locator(".story-card")).to_have_count(1)
         page.locator(".story-title").first.click()
         page.get_by_role("heading",name="What building things teaches us").wait_for()
         assert page.title()=="What building things teaches us · Draftly"
@@ -56,7 +56,7 @@ try:
         page.locator("#header-search input").fill("design")
         page.locator("#header-search input").press("Enter")
         page.get_by_role("heading",name="Search Draftly").wait_for()
-        assert page.locator(".story-card").count()==1
+        expect(page.locator(".story-card")).to_have_count(1)
         page.goto(BASE+"#/signin")
         page.get_by_role("heading",name="Welcome back.").wait_for()
         assert page.locator("#auth-form button").is_disabled()
