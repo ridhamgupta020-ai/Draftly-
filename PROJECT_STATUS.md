@@ -1,58 +1,47 @@
-# Draftly 2.0 — Implementation Status
+# Draftly reliability and production readiness
 
-**Release:** The Creator Experience  
-**Branch:** `feature/draftly-2-0-creator-experience`  
-**Last updated:** 2026-12-26
+**Branch:** `fix/draftly-priority-reliability`
+**Base:** fetched `origin/main` at `51b06d5`
+**Updated:** 2026-12-26
 
-## Architecture audit
+## Verified repository and configuration findings
 
-The current project is a static HTML/CSS/ES module app in `public/`. It uses Supabase directly for Auth, Postgres, RLS, Storage, and database-triggered notifications. `server.mjs` is a local static file server. The README explicitly says not to deploy it as an API backend. The requested FastAPI services are not present yet; Phase 1 keeps the existing Supabase core intact, and later backend features still need a FastAPI design and implementation.
+- The app remains static HTML, CSS, and ES modules. Supabase is the only application backend. No framework migration was made.
+- `public/config.js` points to project reference `xaqzevhjcewpkdyapyay`; the configured credential is a public publishable key. The brief supplied no separate intended project reference to compare against. No key value is recorded here.
+- Supabase initialization rejects `sb_secret_` keys and JWTs whose role is not `anon`. Missing configuration stays in read-only preview/setup mode.
+- The SQL defines RLS for articles, profiles, comments, likes, bookmarks, follows, and notifications; private cover and public avatar storage policies; and an invoker search RPC. Policies were inspected locally only.
+- No live database was contacted, no SQL was executed, and no user data was read or changed.
 
-The schema defines seven tables: profiles, articles, comments, likes, bookmarks, follows, and notifications. It enables RLS, uses scoped policies and column grants, provides a search RPC, and configures private cover and public avatar buckets. The frontend uses hash routes and has no build dependencies. Supabase policy behavior and live data were not verified against the connected production project.
+## Implementation status
 
-## Feature status
-
-| Feature | Status | Evidence / limits |
+| Area | Status | Evidence / limitation |
 |---|---|---|
-| Repository, architecture, dependency, route, and schema inventory | Completed and verified | Inspected tracked files, package scripts, README, app, utilities, server, tests, and Supabase schema. |
-| Existing local tests and syntax checks | Completed and verified | `npm test`: 10 passed. `npm run check`: passed. |
-| Reading time for empty content | Completed and verified | Empty content now reports 0 minutes; unit test passes. |
-| Singular/plural like labels | Completed and verified | Story cards say “1 like”; render test covers the singular case. |
-| Article browser title | Completed and verified | Article title is used after client rendering; render test covers it. |
-| Duplicate topic section | Completed and verified | Removed the second copy from the home/discovery sidebar. |
-| Exclude current user from writer suggestions | Completed and verified in preview rendering | Suggestion selection filters the signed-in user by ID; live account case awaits Supabase. |
-| Username validation and availability | Implemented but not verified against Supabase | Profile editor checks format, reserved names, and availability; unique database constraint protects concurrent claims. Requires a connected account to exercise. |
-| Short readable generated profile usernames | Implemented but not verified against Supabase | Repeatable schema migration changes only old UUID-generated names and creates readable handles for new accounts. Migration has not been executed against a database. |
-| Stable profile links | Completed and verified by code inspection | Existing app profile routes use user IDs and are unchanged. |
-| Responsive overflow checks at 320, 375, 390, 430, 768, 1024, 1440, and 1920 px | Implemented but not verified | `tests/smoke.py` now checks home, discovery, and article routes at these widths. Playwright is not installed in the environment, so the browser run was unavailable. |
-| Authentication, RLS, storage access, and cross-user privacy | Implemented but not verified | Policies and client flows exist. No live Supabase connection or two-account test was performed. |
-| Article serialization and unexpected production text | Blocked | Markdown renderer escapes content and renders stored body text; production article data was not accessible to compare against the reported issue. |
-| Mobile visual fit, navigation, and card clipping | Implemented but not verified | Responsive breakpoints exist and a viewport test is prepared, but no browser engine was available to execute it. |
-| Draft saving and publishing | Implemented but not verified against Supabase | Existing editor calls Supabase and the schema has owner-scoped policies; no live database was connected. |
-| Homepage, discovery, editor, reader, profile, and dashboard baseline | Implemented but not verified as a production system | Existing features are present; new Draftly 2.0 redesign and expanded capabilities remain. |
-| AI assistant, creator analytics, advanced reader tools, complete social features, realtime notification center, portfolio, Shorts, Circles, publications, series, achievements, and Wrapped | Not started | No production implementation verified for these roadmap features. |
-| Admin tools, production FastAPI services, CI, security/performance hardening, PWA, and complete WCAG 2.2 AA verification | Not started | Requires phased design, implementation, connected services, and deployment checks. |
+| Latest main and working tree inspection | Completed and verified | Fetched `origin/main` (`51b06d5`); started this branch from it with a clean tree. |
+| Autosave debounce, serialization, stale-response handling, retry state | Completed and verified at unit level | `DebouncedSaveQueue` tests cover debounce, concurrent requests, stale completion, and retry after failure. |
+| Editor autosave integration | Implemented but not verified with Supabase | Private drafts autosave after 1.5 seconds. Published articles do not autosave to the database. Unsent content is recovered from session storage and cleared on logout/account change. Live save, refresh, and publish scenarios need a disposable Supabase project. |
+| Search input handling and ranked result hydration | Completed and verified in Node | Empty/long queries are normalized; RPC ranking order is retained and duplicate IDs removed. |
+| Search ranking SQL | Implemented but not verified against PostgreSQL | Prepared as `supabase/migrations/20261226_search_ranking.sql`; uses invoker security and published-only filtering. It has not been executed. |
+| Article metadata | Implemented and unit tested | Updates title, description, canonical URL, Open Graph, Twitter, publication date, author, and robots metadata on client navigation. Hash routes remain a crawler limitation; server/prerendered HTML was not added. |
+| Image upload content checks | Completed and verified at unit level | JPEG, PNG, WebP, and AVIF file signatures are checked before upload. |
+| Signed cover request deduplication and account cache invalidation | Implemented but not integration tested | Concurrent requests share one in-flight request; user changes invalidate the cache generation. |
+| Local development server exposure | Completed and verified by code inspection | The static server now listens on loopback instead of all network interfaces. |
+| Existing XSS, URL, ownership, RLS, storage, auth, and privacy controls | Implemented but not fully verified | Static code and policy regression checks pass. No two-account or live Supabase tests were run. |
+| Responsive layout browser suite | Implemented but not verified in this environment | Playwright coverage includes nine widths and seven routes; test config overrides Supabase config to empty preview mode and writes no database data. |
+| Browser screenshots | Implemented but not generated | The Playwright suite writes desktop/mobile screenshots under ignored `test-results/`; Playwright could not be installed locally. |
+| GitHub Actions CI | Implemented but not run | Workflow installs Node and Python Playwright/Chromium, then runs syntax, unit, static-file, and preview browser checks without Supabase credentials. |
+| Production SQL, cross-user authorization, draft persistence, OAuth, and deployment verification | Blocked | Require a disposable Supabase project and credentials. Production SQL was not run. |
+| Lighthouse, real-device overflow, and performance measurements | Not started | No measurements are available. |
 
-## Database changes
+## Checks
 
-Updated `supabase/schema.sql` additively. It now generates compact readable handles and migrates existing handles only when they match the former `writer_` plus 32-hex-character pattern. Custom profile usernames and records remain intact. A database trigger blocks newly assigned reserved names while allowing unrelated edits to any pre-existing profile. The migration has not been applied to Supabase; inspect existing project state and run `supabase/verify_setup.sql` before applying it.
+`npm ci` completed with no dependency changes and reported zero vulnerabilities. Final local checks: `npm run check` passed; `npm test` passed 23/23; `tests/smoke.py` parsed successfully.
 
-## API documentation
+Playwright is not installed locally. Installing `@playwright/test` failed because `registry.npmjs.org` could not be resolved (`ENOTFOUND`); the Python install also found no package versions. `npm run test:browser` therefore failed with `ModuleNotFoundError: No module named 'playwright'`. The repository does not add a Node Playwright dependency; CI installs Python Playwright and Chromium. A local Chrome/CDP fallback also failed to produce rendered page content, so no browser or viewport result is claimed.
 
-No HTTP API backend exists in the current design. Supabase PostgREST and the `search_articles` RPC provide the data API. No endpoint contract was added in this phase.
+## Database and deployment
 
-## Verification and measurements
+No SQL was applied. The search migration is a separate reviewable file and needs staging verification before anyone considers production use. No deployment was performed. SEO metadata runs after JavaScript loads and is not guaranteed for crawlers that do not execute the SPA.
 
-- `npm test`: 10 passed, 0 failed.
-- `npm run check`: passed.
-- Playwright viewport checks: not run; Python Playwright is unavailable.
-- Live Supabase, two-account authorization, SQL migration, production build, Lighthouse, and deployment checks: not run.
-- No performance scores or latency measurements are available.
+## GitHub delivery
 
-## Remaining Phase 1 work
-
-Run `tests/smoke.py` with Playwright and Chromium available, inspect the actual deployed site at the requested widths, connect to the intended Supabase project, and verify auth, RLS, storage, draft/publish, username uniqueness, and the reported article text issue with real data. Continue to Phase 2 after those baseline issues are verified.
-
-## Deployment and Git
-
-The feature branch exists locally. No migration was applied and no deployment was made. A commit, push, and pull request have not been created yet.
+The branch contains commit `bb332df` (`v9`) on top of fetched `origin/main` at `51b06d5`. The working tree is clean. Push was attempted and GitHub returned `Permission to ridhamgupta020-ai/Draftly-.git denied to Ridhamgupta805` (HTTP 403). No PR was opened because the branch could not be pushed. Do not merge into `main`.

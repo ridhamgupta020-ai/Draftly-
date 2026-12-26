@@ -53,6 +53,7 @@ Remember to add the new origin to your auth configuration.
 - Email/password signup, login, recovery and Google OAuth integration through Supabase.
 - Public writer profiles, custom usernames, biography and avatars.
 - Markdown writing editor, formatting toolbar, preview, word count, reading-time calculation, private drafts and cover upload.
+- Private drafts autosave after 1.5 seconds. Published stories are never changed by autosave; edits stay in tab-scoped recovery storage until the writer explicitly saves or publishes. Recovery data is removed when the account changes or signs out.
 - Publish, edit, unpublish and delete your own stories. Writer dashboard with article counts and likes.
 - Like, bookmark, respond to stories, follow writers, share article links and notification inbox.
 - Download-free public reading after configuration, with database-generated social notifications.
@@ -79,6 +80,8 @@ The two Storage buckets are:
 
 Uploads that are replaced or removed are not automatically garbage-collected. For an active production project, implement a scheduled orphan-media cleanup process after validating references and retention requirements. Never delete referenced media.
 
+The optional title/topic relevance search update is prepared separately at `supabase/migrations/20261226_search_ranking.sql`. It is not applied by the app or CI. Review it and test it against a staging database before any manual application. Do not run it against production without explicit approval.
+
 ## 6. Deploy
 
 Deploy the **public/** directory to any HTTPS static hosting service. The provided `vercel.json` configures the static output and basic response headers. In Vercel, choose Other/no framework and set Output Directory to `public` if needed. Do not configure a Node.js backend service: Supabase handles data and authentication.
@@ -90,18 +93,18 @@ Update your Supabase Site URL/redirect allowlist to the deployed HTTPS domain. N
 ```bash
 npm test
 npm run check
+npm run test:browser
 ```
 
-The tests cover rendering in preview mode, topic navigation, search, private-route guards, article rendering, HTML escaping, safe media inputs and helper functions. The local HTTP server was smoke-tested. A Playwright test is supplied in `tests/smoke.py`:
+The Node tests cover autosave serialization and retries, search query normalization and rank preservation, article metadata updates, SQL security invariants, rendering, HTML escaping, image signatures, safe media URLs and helpers. `test:browser` runs the Playwright preview suite in `tests/smoke.py`; it overrides the browser's `config.js` response with empty configuration, so it does not contact Supabase or write data.
 
 ```bash
 python3 -m pip install playwright
 python3 -m playwright install chromium
-# Start npm start separately
 python3 tests/smoke.py
 ```
 
-Browser testing could not be executed in the build environment because its Chromium executable was unavailable. Supabase integration cannot be run until a real project is configured. The SQL is provided but has not been executed against your project.
+The Playwright suite checks home, discovery, search, article metadata, authentication guards, profiles, dashboard, editor guard, error routes, JavaScript errors and horizontal overflow at 320, 360, 375, 390, 430, 768, 1024, 1440 and 1920 pixels. It saves desktop and mobile screenshots under ignored `test-results/`. It does not test live draft persistence or RLS; those require a separately configured disposable Supabase project. Article metadata updates in the browser after client-side rendering. Hash-based routes are not guaranteed to provide complete metadata to crawlers that do not execute JavaScript, so this implementation does not claim server-rendered SEO.
 
 ### Live two-account verification checklist (before deployment)
 Use two disposable users A and B.

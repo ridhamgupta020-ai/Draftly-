@@ -1,4 +1,5 @@
-import {safeImage,validateImage} from './utils.js';
+import {safeImage,validateImage,validateImageContent} from './utils.js';
+import {normalizeSearchQuery,preserveRankedHits} from './search.js';
 export const cfg=window.DRAFTLY_CONFIG||{};
 export let db=null;
 export function configured(){return Boolean(cfg.SUPABASE_URL?.trim() && cfg.SUPABASE_PUBLISHABLE_KEY?.trim())}
@@ -23,12 +24,12 @@ export async function stories({tag='',following=null,author=null,offset=0,limit=
   return result(q);
 }
 export async function search(query){
+  const normalized=normalizeSearchQuery(query);if(!normalized)return [];
   // Full-text search RPC respects RLS. Fetch card metadata in a second query.
-  const hits=await result(db.rpc('search_articles',{query_text:query,max_results:60}));
+  const hits=await result(db.rpc('search_articles',{query_text:normalized,max_results:60}));
   if(!hits?.length)return [];
   const rows=await result(db.from('articles').select(columns).in('id',hits.map(x=>x.id)).eq('status','published'));
-  const map=new Map(rows.map(x=>[x.id,x]));
-  return hits.map(x=>map.get(x.id)).filter(Boolean)
+  return preserveRankedHits(hits,rows);
 }
 export const story=id=>result(db.from('articles').select(columns).eq('id',id).maybeSingle());
 export const profile=id=>result(db.from('profiles').select('*').eq('id',id).maybeSingle());
@@ -42,14 +43,20 @@ export const liked=async (article,user)=>Boolean(await result(db.from('likes').s
 export const bookmarked=async (article,user)=>Boolean(await result(db.from('bookmarks').select('article_id').eq('article_id',article).eq('user_id',user).maybeSingle()));
 export const isFollowing=async (target,user)=>Boolean(await result(db.from('follows').select('following_id').eq('following_id',target).eq('follower_id',user).maybeSingle()));
 export async function toggle(table,keys,exists){if(exists){let q=db.from(table).delete();for(const [k,v] of Object.entries(keys))q=q.eq(k,v);return result(q)}return result(db.from(table).insert(keys))}
-const coverCache=new Map();
-export async function coverUrl(path){if(!path||!db)return '';const cached=coverCache.get(path);if(cached && cached.expires>Date.now())return cached.url;try{const data=await result(db.storage.from('draftly-covers').createSignedUrl(path,600));const url=safeImage(data.signedUrl);coverCache.set(path,{url,expires:Date.now()+540000});return url}catch{return ''}}
-export function clearMediaCache(){coverCache.clear()}
+const coverCache=new Map(),coverRequests=new Map();let mediaCacheGeneration=0;
+export async function coverUrl(path){
+  if(!path||!db)return '';const cached=coverCache.get(path);if(cached&&cached.expires>Date.now())return cached.url;
+  const generation=mediaCacheGeneration,key=generation+':'+path,pending=coverRequests.get(key);if(pending)return pending;
+  const request=(async()=>{try{const data=await result(db.storage.from('draftly-covers').createSignedUrl(path,600));const url=safeImage(data.signedUrl);if(generation===mediaCacheGeneration)coverCache.set(path,{url,expires:Date.now()+540000});return url}catch{return ''}finally{coverRequests.delete(key)}})();
+  coverRequests.set(key,request);return request;
+}
+export function clearMediaCache(){mediaCacheGeneration++;coverCache.clear();coverRequests.clear()}
 export function avatarUrl(path){return path&&db?safeImage(db.storage.from('draftly-avatars').getPublicUrl(path).data.publicUrl):''}
 export async function upload(file,user,bucket){
   validateImage(file,bucket==='draftly-avatars'?2097152:5242880);
+  await validateImageContent(file);
   const ext={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/avif':'avif'}[file.type];
   const path=user+'/'+crypto.randomUUID()+'.'+ext;
   await result(db.storage.from(bucket).upload(path,file,{contentType:file.type,upsert:false,cacheControl:'600'}));return path;
 }
-export async function resolveCovers(rows){return Promise.all(rows.map(async a=>({...a,coverUrl:await coverUrl(a.cover_path)})))}
+export async function resolveCovers(rows){const requested=new Map();return Promise.all(rows.map(async a=>{let task=requested.get(a.cover_path);if(!task){task=coverUrl(a.cover_path);requested.set(a.cover_path,task)}return {...a,coverUrl:await task}}))}

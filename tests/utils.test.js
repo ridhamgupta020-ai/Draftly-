@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {esc,markdown,words,readingTime,cleanTags,route,getRoute,validateImage,safeImage,initials} from '../public/utils.js';
+import {esc,markdown,words,readingTime,cleanTags,route,getRoute,validateImage,validateImageContent,safeImage,initials} from '../public/utils.js';
 test('HTML escapes all markup-sensitive characters',()=>assert.equal(esc('<img onerror="x">&\''),'&lt;img onerror=&quot;x&quot;&gt;&amp;&#39;'));
 test('Markdown renders supported formatting',()=>{const out=markdown('# Heading\n\n**bold** and *italic*\n\n- one\n- two\n\n> quote');assert.match(out,/<h2>Heading<\/h2>/);assert.match(out,/<strong>bold<\/strong>/);assert.match(out,/<em>italic<\/em>/);assert.match(out,/<ul><li>one<\/li><li>two<\/li><\/ul>/);assert.match(out,/<blockquote>quote<\/blockquote>/)});
 test('Markdown cannot introduce executable HTML',()=>{const out=markdown('<script>alert(1)</script>\n<img src=x onerror=alert(1)>\n[click](javascript:alert(1))');assert.doesNotMatch(out,/<script|<img|<a /);assert.match(out,/&lt;script&gt;/)});
@@ -8,5 +8,13 @@ test('Tags normalized, unique and capped',()=>assert.deepEqual(cleanTags(' Techn
 test('Hash route handles encoded query parameters',()=>{const r=getRoute(route('search',{q:'A & B / C?'}));assert.equal(r.page,'search');assert.equal(r.params.get('q'),'A & B / C?')});
 test('Reading stats handle empty and long bodies',()=>{assert.equal(words(' '),0);assert.equal(readingTime(''),0);assert.equal(readingTime('word'),1);assert.equal(readingTime('word '.repeat(221)),2)});
 test('Media validation blocks SVG and oversized files',()=>{assert.throws(()=>validateImage({type:'image/svg+xml',size:10},100));assert.throws(()=>validateImage({type:'image/png',size:101},100));assert.doesNotThrow(()=>validateImage({type:'image/webp',size:99},100))});
+test('Image uploads verify file signatures against declared MIME types',async()=>{
+ const file=(type,bytes)=>({type,slice:()=>new Blob([new Uint8Array(bytes)])});
+ await validateImageContent(file('image/jpeg',[0xff,0xd8,0xff,0x00]));
+ await validateImageContent(file('image/png',[0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]));
+ await validateImageContent(file('image/webp',[0x52,0x49,0x46,0x46,0,0,0,0,0x57,0x45,0x42,0x50]));
+ await validateImageContent(file('image/avif',[0,0,0,0,0x66,0x74,0x79,0x70,0x61,0x76,0x69,0x66]));
+ await assert.rejects(validateImageContent(file('image/png',[0x3c,0x73,0x76,0x67])),/does not match/);
+});
 test('Image URL refuses data or executable protocols',()=>{assert.equal(safeImage('javascript:alert(1)'),'');assert.equal(safeImage('data:image/png;base64,x'),'');assert.equal(safeImage('https://example.com/a.png'),'https://example.com/a.png')});
 test('Initials use at most two words',()=>assert.equal(initials('Maya Chen Doe'),'MC'));

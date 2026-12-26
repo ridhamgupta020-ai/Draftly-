@@ -28,6 +28,14 @@ export function validateImage(file,maxBytes){
  if(!['image/jpeg','image/png','image/webp','image/avif'].includes(file.type))throw Error('Choose a JPEG, PNG, WebP or AVIF image.');
  if(file.size>maxBytes)throw Error('Image is too large. Maximum '+Math.round(maxBytes/1048576)+' MB.');
 }
+export async function validateImageContent(file){
+ if(!file)return;
+ const bytes=new Uint8Array(await file.slice(0,16).arrayBuffer());
+ const starts=(values)=>values.every((value,index)=>bytes[index]===value);
+ const ascii=(offset,length)=>String.fromCharCode(...bytes.slice(offset,offset+length));
+ const valid=file.type==='image/jpeg'?starts([0xff,0xd8,0xff]):file.type==='image/png'?starts([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]):file.type==='image/webp'?ascii(0,4)==='RIFF'&&ascii(8,4)==='WEBP':file.type==='image/avif'?ascii(4,4)==='ftyp'&&['avif','avis'].includes(ascii(8,4)):false;
+ if(!valid)throw Error('The selected file content does not match its image type. Choose a valid JPEG, PNG, WebP or AVIF image.');
+}
 export function safeImage(url){
  try{const u=new URL(url);return ['https:','http:'].includes(u.protocol)?u.href:''}catch{return ''}
 }
