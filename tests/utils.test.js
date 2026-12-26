@@ -6,7 +6,7 @@ test('Markdown renders supported formatting',()=>{const out=markdown('# Heading\
 test('Markdown cannot introduce executable HTML',()=>{const out=markdown('<script>alert(1)</script>\n<img src=x onerror=alert(1)>\n[click](javascript:alert(1))');assert.doesNotMatch(out,/<script|<img|<a /);assert.match(out,/&lt;script&gt;/)});
 test('Tags normalized, unique and capped',()=>assert.deepEqual(cleanTags(' Technology , DESIGN, technology, travel, science, art, extra'),['technology','design','travel','science','art']));
 test('Hash route handles encoded query parameters',()=>{const r=getRoute(route('search',{q:'A & B / C?'}));assert.equal(r.page,'search');assert.equal(r.params.get('q'),'A & B / C?')});
-test('Reading stats handle empty and long bodies',()=>{assert.equal(words(' '),0);assert.equal(readingTime(''),1);assert.equal(readingTime('word '.repeat(221)),2)});
+test('Reading stats handle empty and long bodies',()=>{assert.equal(words(' '),0);assert.equal(readingTime(''),0);assert.equal(readingTime('word'),1);assert.equal(readingTime('word '.repeat(221)),2)});
 test('Media validation blocks SVG and oversized files',()=>{assert.throws(()=>validateImage({type:'image/svg+xml',size:10},100));assert.throws(()=>validateImage({type:'image/png',size:101},100));assert.doesNotThrow(()=>validateImage({type:'image/webp',size:99},100))});
 test('Image URL refuses data or executable protocols',()=>{assert.equal(safeImage('javascript:alert(1)'),'');assert.equal(safeImage('data:image/png;base64,x'),'');assert.equal(safeImage('https://example.com/a.png'),'https://example.com/a.png')});
 test('Initials use at most two words',()=>assert.equal(initials('Maya Chen Doe'),'MC'));

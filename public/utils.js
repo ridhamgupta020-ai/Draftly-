@@ -1,6 +1,6 @@
 export const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const words = value => String(value ?? '').trim().split(/\s+/).filter(Boolean).length;
-export const readingTime = body => Math.max(1, Math.ceil(words(body)/220));
+export const readingTime = body => {const count=words(body);return count?Math.ceil(count/220):0};
 export const initials = name => String(name || 'Writer').trim().split(/\s+/).slice(0,2).map(s=>s[0]||'').join('').toUpperCase();
 export const date = value => value ? new Intl.DateTimeFormat('en',{month:'short',day:'numeric',year:'numeric'}).format(new Date(value)) : '';
 export const cleanTags = value => [...new Set(String(value||'').split(',').map(s=>s.trim().toLowerCase()).filter(Boolean))].slice(0,5).map(t=>t.slice(0,30));
