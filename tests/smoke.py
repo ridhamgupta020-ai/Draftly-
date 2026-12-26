@@ -75,11 +75,17 @@ try:
 
         for width in (320,360,375,390,430,768,1024,1440,1920):
             page.set_viewport_size({"width":width,"height":900})
-            for path,heading in (("","Ideas deserve to be heard."),("#/discover","Explore stories"),("#/article?id=demo-2","What building things teaches us"),("#/signin","Welcome back."),("#/profile?id=demo-maya","Maya Chen"),("#/dashboard","My stories"),("#/editor","Start writing")):
+            for path,heading in (("","Ideas deserve to be heard."),("#/discover","Explore stories"),("#/article?id=demo-2","What building things teaches us"),("#/signin","Welcome back."),("#/signup","Join Draftly"),("#/profile?id=demo-maya","Maya Chen"),("#/dashboard","My stories"),("#/editor","Start writing"),("#/search","Search Draftly"),("#/notifications","Notifications"),("#/bookmarks","Reading list")):
                 page.goto(BASE+path)
                 page.get_by_role("heading",name=heading).wait_for()
                 actual=page.evaluate("document.documentElement.scrollWidth")
-                assert actual<=width,f"Horizontal overflow on {path or 'home'} at {width}px: {actual}px"
+                if actual>width:
+                    overflowing=page.evaluate("""() => [...document.querySelectorAll('*')].map(element => {const rect=element.getBoundingClientRect();return {tag:element.tagName,className:String(element.className),left:Math.round(rect.left),right:Math.round(rect.right),width:Math.round(rect.width),scrollWidth:element.scrollWidth,overflowX:getComputedStyle(element).overflowX}}).filter(item => item.right>innerWidth+1 || item.left < -1)""")
+                    # A chip may extend outside the viewport inside the intentionally
+                    # scrollable topic rail. Keep those descendants visible in the
+                    # diagnostics while identifying actual page-level overflow.
+                    page_overflow=[item for item in overflowing if not item["className"] or "chip" not in item["className"]]
+                    assert actual<=width,f"Horizontal overflow on {path or 'home'} at {width}px: {actual}px; overflowing elements: {page_overflow}"
 
         artifacts=ROOT/"test-results";artifacts.mkdir(exist_ok=True)
         page.set_viewport_size({"width":1440,"height":1000});page.goto(BASE);page.get_by_role("heading",name="Ideas deserve to be heard.").wait_for()
