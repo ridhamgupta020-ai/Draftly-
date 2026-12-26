@@ -44,4 +44,4 @@ No SQL was applied. The search migration is a separate reviewable file and needs
 
 ## GitHub delivery
 
-This branch was created from the fetched `origin/main`. Commit, push, and PR status for this new branch will be recorded after local checks. Do not merge into `main`.
+The branch contains commit `bb332df` (`v9`) on top of fetched `origin/main` at `51b06d5`. The working tree is clean. Push was attempted and GitHub returned `Permission to ridhamgupta020-ai/Draftly-.git denied to Ridhamgupta805` (HTTP 403). No PR was opened because the branch could not be pushed. Do not merge into `main`.
